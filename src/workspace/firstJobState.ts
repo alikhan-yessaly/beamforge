@@ -2,7 +2,7 @@
 import { signal } from "@preact/signals";
 import type { StepId } from "../app/firstJob";
 
-const KEY = "ruida-web.firstjob.v1";
+const KEY = "beamforge.firstjob.v1";
 
 interface Stored {
   seen: StepId[];

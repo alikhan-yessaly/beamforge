@@ -14,7 +14,7 @@ import { identifyController, profile } from "../scene/store";
 import { readBedDimensions } from "./machineSettings";
 
 export type ConnKind = "usb" | "sim" | "bridge";
-export const CONN_KEY = "ruida-web.conn.v1";
+export const CONN_KEY = "beamforge.conn.v1";
 
 export const log = new TrafficLog();
 export const usb = new WebSerialTransport({ baudRate: 115200 });

@@ -12,7 +12,7 @@ import { presetSettings, presets, savePresets } from "../workspace/materials";
 import { updateLayer } from "../job/layers";
 import { sampleDoc } from "./sample";
 
-const KEY = "ruida-web.project.v1";
+const KEY = "beamforge.project.v1";
 
 interface Saved {
   doc: Doc;

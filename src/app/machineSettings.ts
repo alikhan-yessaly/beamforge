@@ -24,7 +24,7 @@ export interface SavedMachineOrigin {
   origin: OriginCorner;
 }
 
-export const MACHINE_ORIGINS_KEY = "ruida-web.machine-origins.v1";
+export const MACHINE_ORIGINS_KEY = "beamforge.machine-origins.v1";
 const origins: OriginCorner[] = ["top-left", "top-right", "bottom-left", "bottom-right"];
 
 export function parseMachineOrigins(raw: string | null): SavedMachineOrigin[] {

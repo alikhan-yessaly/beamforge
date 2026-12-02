@@ -1,3 +1,5 @@
+// Must stay the first import: renames saved ruida-web.* settings before anything reads them.
+import "./storageMigration";
 import { localizeDom, lang, msg, t } from "./i18n";
 import { type ConnKind, atMachine, jogSpeed, connKind as connKindSignal, connMessage, connectAndVerify, disconnectMachine, link, log, motion, runner, selectConnKind, transport, usb } from "./app/connection";
 import { effect } from "@preact/signals";
@@ -26,7 +28,7 @@ for (const [id, icon, label] of [
 
 const model = $<HTMLSelectElement>("model");
 MODEL_MAGICS.forEach((m, i) => model.add(new Option(m.label, String(i))));
-const MODEL_KEY = "ruida-web.model.v1";
+const MODEL_KEY = "beamforge.model.v1";
 try {
   const saved = localStorage.getItem(MODEL_KEY);
   if (saved !== null && MODEL_MAGICS[Number(saved)]) model.value = saved;

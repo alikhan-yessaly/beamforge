@@ -91,17 +91,71 @@ export interface RecentFile {
   handle: Handle;
 }
 
-const DB = "ruida-web";
+const DB = "beamforge";
+/** The database's name before the app was renamed; its entries are copied into DB once, and it is left as it is. */
+const OLD_DB = "ruida-web";
 const STORE = "recent-projects";
 const MAX_RECENT = 8;
 
+let opening: Promise<IDBDatabase> | null = null;
+
 function db(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+  opening ??= (async () => {
+    let created = false;
+    const d = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(DB, 1);
+      req.onupgradeneeded = () => {
+        created = true;
+        req.result.createObjectStore(STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    if (created) await copyFromOldDb(d).catch(() => undefined);
+    return d;
+  })().catch((e: unknown) => {
+    opening = null;
+    throw e;
   });
+  return opening;
+}
+
+/** Open OLD_DB only if it already exists (aborting the upgrade keeps an empty one from being created). */
+function openOldDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    const req = indexedDB.open(OLD_DB);
+    req.onupgradeneeded = () => req.transaction?.abort();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+  });
+}
+
+async function copyFromOldDb(d: IDBDatabase): Promise<void> {
+  const old = await openOldDb();
+  if (!old) return;
+  try {
+    if (!old.objectStoreNames.contains(STORE)) return;
+    const entries = await new Promise<[IDBValidKey, unknown][]>((resolve) => {
+      const out: [IDBValidKey, unknown][] = [];
+      const req = old.transaction(STORE).objectStore(STORE).openCursor();
+      req.onsuccess = () => {
+        const c = req.result;
+        if (!c) return resolve(out);
+        out.push([c.key, c.value]);
+        c.continue();
+      };
+      req.onerror = () => resolve(out);
+    });
+    if (!entries.length) return;
+    await new Promise<void>((resolve) => {
+      const tx = d.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      for (const [k, v] of entries) store.put(v, k);
+      tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+    });
+  } finally {
+    old.close();
+  }
 }
 
 export async function loadRecent(): Promise<RecentFile[]> {

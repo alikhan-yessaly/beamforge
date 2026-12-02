@@ -18,7 +18,7 @@ export const LANGS: { id: Lang; label: string; name: string }[] = [
 ];
 
 const DICTS: Record<Exclude<Lang, "en">, Dictionary> = { kk, ru };
-const KEY = "ruida-web.lang";
+const KEY = "beamforge.lang";
 
 function initial(): Lang {
   try {

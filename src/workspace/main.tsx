@@ -1,3 +1,5 @@
+// Must stay the first import: renames saved ruida-web.* settings before anything reads them.
+import "../storageMigration";
 import { msg, t } from "../i18n";
 import { ClipboardList, Layers, PanelRightClose, PanelRightOpen, SwatchBook } from "lucide-preact";
 import { render } from "preact";

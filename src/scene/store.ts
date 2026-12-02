@@ -6,10 +6,10 @@ import { selectionBox } from "./ops";
 import { type Anchor, DEFAULT_PROFILE, type Doc, type MachineProfile, newId } from "./model";
 import { migrateDoc, visibleDocument } from "../job/layers";
 
-const DOC_KEY = "ruida-web.doc.v1";
-const PROFILE_KEY = "ruida-web.profile.v1";
-const MACHINES_KEY = "ruida-web.machines.v1";
-const PREFS_KEY = "ruida-web.prefs.v1";
+const DOC_KEY = "beamforge.doc.v1";
+const PROFILE_KEY = "beamforge.profile.v1";
+const MACHINES_KEY = "beamforge.machines.v1";
+const PREFS_KEY = "beamforge.prefs.v1";
 const HISTORY_LIMIT = 200;
 
 function load<T>(key: string, fallback: T): T {

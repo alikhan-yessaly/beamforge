@@ -12,7 +12,7 @@ import { presets, presetsFor, savePresets, seedPresets } from "./materials";
 import { useSimulator } from "./Notices";
 import { appMode, enterPrepare } from "./mode";
 
-const KEY = "ruida-web.welcome.v1";
+const KEY = "beamforge.welcome.v1";
 
 function seen(): boolean {
   try {

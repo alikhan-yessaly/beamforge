@@ -4,7 +4,7 @@ import type { Layer, MachineProfile } from "../scene/model";
 import { newId } from "../scene/model";
 import { type MachineClass, type MaterialOp, seedsFor } from "../machine/classes";
 
-export const MATERIALS_KEY = "ruida-web.materials.v1";
+export const MATERIALS_KEY = "beamforge.materials.v1";
 
 export { type MaterialPreset, validPreset, parsePresets, presetSettings, presetOf } from "../machine/presets";
 import { type MaterialPreset, parsePresets, presetOf } from "../machine/presets";

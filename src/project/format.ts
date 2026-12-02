@@ -41,7 +41,7 @@ export interface ProjectFile {
 export function serializeProject(doc: Doc, job: ProjectJob, machine: ProjectMachine, now = new Date(), materials: MaterialPreset[] = []): string {
   const used = new Set((doc.layers ?? []).map((l) => l.material).filter(Boolean));
   const mats = materials.filter((m) => used.has(m.id));
-  const file: ProjectFile = { format: PROJECT_FORMAT, version: PROJECT_VERSION, app: "ruida-web", savedAt: now.toISOString(), machine, job, doc, ...(mats.length ? { materials: mats } : {}) };
+  const file: ProjectFile = { format: PROJECT_FORMAT, version: PROJECT_VERSION, app: "beamforge", savedAt: now.toISOString(), machine, job, doc, ...(mats.length ? { materials: mats } : {}) };
   return JSON.stringify(file, null, 1);
 }
 

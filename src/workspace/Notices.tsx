@@ -9,7 +9,7 @@ import { type BuildInfo, newerBuild, parseBuild } from "../app/update";
 import { machineBusy } from "./mode";
 import { dirty } from "../project/state";
 
-const KEY = "ruida-web.dismissed.v1";
+const KEY = "beamforge.dismissed.v1";
 
 function loadDismissed(): Set<string> {
   try {

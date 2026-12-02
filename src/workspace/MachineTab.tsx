@@ -13,7 +13,7 @@ import { ProfileSection } from "./Panels";
 import { headUm } from "./RunPanel";
 import { More } from "../ui/More";
 
-const ADVANCED_KEY = "ruida-web.machine-advanced.v1";
+const ADVANCED_KEY = "beamforge.machine-advanced.v1";
 const loadAdvanced = () => {
   try {
     return localStorage.getItem(ADVANCED_KEY) === "1";

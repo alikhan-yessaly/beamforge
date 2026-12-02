@@ -2,7 +2,7 @@
 import type { ComponentChildren } from "preact";
 import { ChevronRight } from "lucide-preact";
 
-const KEY = "ruida-web.more";
+const KEY = "beamforge.more";
 
 function load(): Record<string, boolean> {
   try {
