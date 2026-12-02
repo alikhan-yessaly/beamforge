@@ -15,6 +15,9 @@ import type { Rgba, VectorImport } from "../import/types";
 import { PALETTE } from "../job/layers";
 import { type Doc, type MachineProfile, type SceneObject, newId } from "../scene/model";
 import { translate } from "../geom/geom";
+import type { DxfResult } from "../dxf/parse";
+import { DXF_UNITS, dxfExtent, importDxfParsed, suggestDxfUnits } from "../scene/importDxf";
+import { dxfParts } from "../scene/dxfParts";
 import { doc, profile } from "../scene/store";
 
 /** What the dialog hands back: objects to add (pictures first, so traces draw on top) and colours to make fill layers. */
@@ -26,12 +29,16 @@ export interface ImportOutcome {
 
 type Request =
   | { kind: "vector"; name: string; vi: VectorImport; pdf?: PdfDoc; resolve: (r: ImportOutcome | null) => void }
+  | { kind: "dxf"; name: string; parsed: DxfResult; resolve: (r: ImportOutcome | null) => void }
   | { kind: "raster"; name: string; img: DecodedImage; note?: string; resolve: (r: ImportOutcome | null) => void };
 
 const request = signal<Request | null>(null);
 
 export function askVectorImport(name: string, vi: VectorImport, pdf?: PdfDoc): Promise<ImportOutcome | null> {
   return new Promise((resolve) => (request.value = { kind: "vector", name, vi, pdf, resolve }));
+}
+export function askDxfImport(name: string, parsed: DxfResult): Promise<ImportOutcome | null> {
+  return new Promise((resolve) => (request.value = { kind: "dxf", name, parsed, resolve }));
 }
 export function askRasterImport(name: string, img: DecodedImage, note?: string): Promise<ImportOutcome | null> {
   return new Promise((resolve) => (request.value = { kind: "raster", name, img, note, resolve }));
@@ -64,7 +71,7 @@ export function ImportDialog() {
         finish(null);
       }}
     >
-      {r.kind === "vector" ? <VectorBody key={r.name} req={r} finish={finish} /> : <RasterBody key={r.name} req={r} finish={finish} />}
+      {r.kind === "vector" ? <VectorBody key={r.name} req={r} finish={finish} /> : r.kind === "dxf" ? <DxfBody key={r.name} req={r} finish={finish} /> : <RasterBody key={r.name} req={r} finish={finish} />}
     </dialog>
   );
 }
@@ -276,6 +283,172 @@ function VectorBody({ req, finish }: { req: Extract<Request, { kind: "vector" }>
         </button>
       </div>
     </>
+  );
+}
+
+// ---------- DXF drawings ----------
+
+/** Draw the bed outline and the drawing (DXF colours) at one scale; the view fits whichever is larger. */
+function drawDxfPreview(c: HTMLCanvasElement | null, parsed: DxfResult, k: number, bed: { bedW: number; bedH: number }) {
+  if (!c) return;
+  if (!c.clientWidth) {
+    let done = false;
+    const retry = () => {
+      if (done || !c.isConnected) return;
+      done = true;
+      drawDxfPreview(c, parsed, k, bed);
+    };
+    requestAnimationFrame(retry);
+    setTimeout(retry, 100);
+    return;
+  }
+  const dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr;
+  c.height = H * dpr;
+  const ctx = c.getContext("2d")!;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, W, H);
+  const e = dxfExtent(parsed);
+  let minX = Infinity, maxY = -Infinity;
+  for (const p of parsed.paths) for (const q of p.points) {
+    minX = Math.min(minX, q.x);
+    maxY = Math.max(maxY, q.y);
+  }
+  if (!Number.isFinite(minX)) minX = maxY = 0;
+  const w = e.w * k, h = e.h * k;
+  const dx = (bed.bedW - w) / 2, dy = (bed.bedH - h) / 2;
+  // View box in mm: the bed and the drawing, whichever reaches further.
+  const vx0 = Math.min(0, dx), vy0 = Math.min(0, dy);
+  const vw = Math.max(bed.bedW, dx + w) - vx0, vh = Math.max(bed.bedH, dy + h) - vy0;
+  const s = Math.min((W - 16) / vw, (H - 16) / vh);
+  const ox = (W - vw * s) / 2 - vx0 * s, oy = (H - vh * s) / 2 - vy0 * s;
+  ctx.fillStyle = "#f1f5f9";
+  ctx.fillRect(ox, oy, bed.bedW * s, bed.bedH * s);
+  ctx.strokeStyle = "#64748b";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(ox, oy, bed.bedW * s, bed.bedH * s);
+  ctx.setLineDash([]);
+  const big = w > bed.bedW || h > bed.bedH;
+  for (const p of parsed.paths) {
+    if (p.points.length < 2) continue;
+    ctx.beginPath();
+    p.points.forEach((q, i) => {
+      const x = ox + (dx + (q.x - minX) * k) * s, y = oy + (dy + (maxY - q.y) * k) * s;
+      if (i) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    });
+    if (p.closed) ctx.closePath();
+    ctx.strokeStyle = p.color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  if (big) {
+    ctx.strokeStyle = "#dc2626";
+    ctx.setLineDash([2, 3]);
+    ctx.strokeRect(ox + dx * s, oy + dy * s, w * s, h * s);
+    ctx.setLineDash([]);
+  }
+}
+
+const num = (n: number) => String(Math.round(n * 10) / 10);
+
+function DxfBody({ req, finish }: { req: Extract<Request, { kind: "dxf" }>; finish: (o: ImportOutcome | null) => void }) {
+  const parsed = req.parsed;
+  const bed = profile.value;
+  const fileUnit = parsed.units;
+  const sug = useMemo(() => suggestDxfUnits(parsed, bed), [parsed]);
+  const [unit, setUnit] = useState<string>(sug.unit);
+  const [scalePct, setScalePct] = useState(100);
+  const [separate, setSeparate] = useState(false);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const ext = useMemo(() => dxfExtent(parsed), [parsed]);
+  const mmPer = unit === "file" ? parsed.unitScale : (DXF_UNITS.find((u) => u.id === unit)?.mm ?? 1);
+  const k = mmPer * (scalePct / 100);
+  const w = ext.w * k, h = ext.h * k;
+  const tooBig = w > bed.bedW || h > bed.bedH;
+  // Same end-point tolerance as the import, which chains in mm (0.01 mm).
+  const parts = useMemo(() => (separate ? dxfParts(parsed.paths, 0.01 / k).length : 0), [separate, parsed, k]);
+  useEffect(() => drawDxfPreview(canvas.current, parsed, k, bed), [parsed, k]);
+  const declared: string = DXF_UNITS.find((u) => u.mm === parsed.unitScale)?.id ?? "file";
+  const label = (id: string): string => {
+    if (id !== declared) return id;
+    if (parsed.units === "unitless") return t("mm (assumed, the file has no units)");
+    return t("{unit} (from the file)", { unit: fileUnit });
+  };
+  const options = [...DXF_UNITS.map((u) => u.id as string), ...(declared === "file" ? ["file"] : [])];
+  const unitName = (id: string) => (id === "file" ? fileUnit : id);
+  const fit = () => {
+    const base = ext.w * mmPer, tall = ext.h * mmPer;
+    if (base <= 0 && tall <= 0) return;
+    const pct = 95 * Math.min(base > 0 ? bed.bedW / base : Infinity, tall > 0 ? bed.bedH / tall : Infinity);
+    setScalePct(Math.max(0.01, Math.floor(pct * 100) / 100));
+  };
+  const accept = () => {
+    const out = importDxfParsed(parsed, req.name, bed, { unitScale: mmPer, scale: scalePct / 100, separate });
+    finish({ objects: out.objects, fillLayers: [], warnings: out.warnings });
+  };
+  const warnings = parsed.warnings.filter((x) => !x.startsWith("Drawing has no units"));
+  return (
+    <div
+      onKeyDown={(e) => {
+        const tag = (e.target as HTMLElement).tagName;
+        if (e.key === "Enter" && tag !== "BUTTON" && tag !== "SELECT" && parsed.paths.length) {
+          e.preventDefault();
+          accept();
+        }
+      }}
+    >
+      <h3>{t("Import {file}", { file: req.name })}</h3>
+      <canvas ref={canvas} class="ws-import-preview" />
+      <div class="ws-import-opts">
+        <label>
+          <span>{t("Drawing units")}</span>
+          <select value={unit} onChange={(e) => setUnit(e.currentTarget.value)}>
+            {options.map((id) => (
+              <option key={id} value={id}>
+                {label(id)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {sug.reason === "big" && unit === sug.unit && (
+          <p class="ws-hint">{t("At {from} the drawing would be {w} × {h} mm, larger than the bed. Switched to {to}.", { from: unitName("file"), w: num(sug.w), h: num(sug.h), to: unitName(sug.unit) })}</p>
+        )}
+        {sug.reason === "tiny" && unit === sug.unit && (
+          <p class="ws-hint">{t("At {from} the drawing would be only {w} × {h} mm. Switched to {to}.", { from: unitName("file"), w: num(sug.w), h: num(sug.h), to: unitName(sug.unit) })}</p>
+        )}
+        <label>
+          <span>{t("Scale")}</span>
+          <span class="ws-row">
+            <input type="number" min={0.01} max={1000000} step="any" value={scalePct} onChange={(e) => setScalePct(Number(e.currentTarget.value) > 0 ? Number(e.currentTarget.value) : 100)} /> %
+            <button type="button" onClick={fit}>
+              {t("Fit to bed")}
+            </button>
+          </span>
+        </label>
+        <p class={tooBig ? "ws-plan-msg" : "ws-hint"} style={tooBig ? { color: "#b91c1c", background: "#fef2f2" } : undefined}>
+          {t("{w} × {h} mm", { w: num(w), h: num(h) })}
+          {tooBig ? ` ${t("(larger than the bed)")}` : ""}
+        </p>
+        <label class="ws-check">
+          <input type="checkbox" checked={separate} onChange={(e) => setSeparate(e.currentTarget.checked)} />
+          <span>{t("Separate parts")}</span>
+          {separate && <small>{tp(["{n} part", "{n} parts"], parts)}</small>}
+        </label>
+      </div>
+      <Warnings list={warnings} />
+      <div class="ws-row ws-dialog-actions">
+        <button type="button" onClick={() => finish(null)}>
+          {t("Cancel")}
+        </button>
+        <button type="button" class="ws-primary-btn" disabled={!parsed.paths.length} onClick={accept}>
+          {t("Import")}
+        </button>
+      </div>
+    </div>
   );
 }
 

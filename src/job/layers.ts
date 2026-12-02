@@ -5,10 +5,19 @@ import { DEFAULT_FILL } from "./fill";
 import { closedEntityIds, setSketchFill, sketchPaths, textReady } from "../sketch/paths";
 import { containment } from "./regions";
 
-/** Colours used by the document's paths, in first-seen order. */
+/** Whether an object has a closed outline, so it can stand for a piece of material. */
+export const canBeScrap = (o: SceneObject): boolean => !o.image && o.paths.some((p) => p.closed && p.points.length >= 3);
+
+/** The document without scrap objects: they are never output (job, estimate, checks, exports, layers). */
+export function withoutScraps(doc: Doc): Doc {
+  return doc.objects.some((o) => o.scrap) ? { ...doc, objects: doc.objects.filter((o) => !o.scrap) } : doc;
+}
+
+/** Colours used by the document's paths, in first-seen order (scraps excluded). */
 export function colorsInUse(doc: Doc): string[] {
   const seen = new Set<string>();
   for (const o of doc.objects) {
+    if (o.scrap) continue;
     for (const p of o.paths) {
       seen.add(p.color);
       if (p.fill) seen.add(p.fill);
@@ -46,13 +55,13 @@ export function visibleDocument(doc: Doc): Doc {
   return {
     ...doc,
     objects: doc.objects
-      .map((o) => ({
+      .map((o) => o.scrap ? o : ({
         ...o,
         paths: o.paths
           .map((p): ScenePath => (p.fill && hidden.has(p.fill) ? withFill(p, null) : p))
           .filter((p) => !hidden.has(p.color) || p.fill),
       }))
-      .filter((o) => o.paths.length > 0 || !!o.image),
+      .filter((o) => o.scrap || o.paths.length > 0 || !!o.image),
   };
 }
 

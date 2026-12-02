@@ -1,10 +1,11 @@
 // Arranging the selection on the bed: distribute with a set gap, a linear/grid pattern of copies, and automatic
 // packing (src/scene/arrange.ts). Settings are remembered in prefs.arrange.
-import { t, tp } from "../i18n";
-import { AlignHorizontalSpaceAround, AlignHorizontalSpaceBetween, AlignVerticalSpaceAround, AlignVerticalSpaceBetween, Grid3x3, LayoutDashboard } from "lucide-preact";
-import { computed } from "@preact/signals";
-import { MAX_PATTERN_COPIES, areaFromBox, autoArrange, distribute, linearArray, userArea } from "../scene/arrange";
-import { commit, doc, notify, prefs, profile, selBox, selection } from "../scene/store";
+import { msg, t, tp } from "../i18n";
+import { AlignHorizontalSpaceAround, AlignHorizontalSpaceBetween, AlignVerticalSpaceAround, AlignVerticalSpaceBetween, Grid3x3, LayoutDashboard, SquareDashed } from "lucide-preact";
+import { type ArrangePlace, MAX_PATTERN_COPIES, autoArrange, distribute, linearArray } from "../scene/arrange";
+import { commit, doc, notify, prefs, profile, selection } from "../scene/store";
+import { canBeScrap } from "../job/layers";
+import { actions } from "./actions";
 import { type Units, fromUnits, toUnits, unitDecimals } from "../scene/units";
 import { IconButton } from "../ui/icons";
 import { More } from "../ui/More";
@@ -18,20 +19,33 @@ export interface ArrangePrefs {
   gapY: number;
   nestGap: number;
   rotate: boolean;
-  /** Pack into a rectangle (a scrap) instead of the whole bed; x, y from the home corner, in mm. */
-  useArea: boolean;
-  area: { x: number; y: number; w: number; h: number };
+  /** Where auto arrange puts the parts. */
+  place: ArrangePlace;
 }
-export const DEFAULT_ARRANGE: ArrangePrefs = { gap: 2, cols: 3, rows: 1, gapX: 2, gapY: 2, nestGap: 2, rotate: false, useArea: false, area: { x: 0, y: 0, w: 300, h: 200 } };
+export const DEFAULT_ARRANGE: ArrangePrefs = { gap: 2, cols: 3, rows: 1, gapX: 2, gapY: 2, nestGap: 2, rotate: false, place: "corner" };
 
-const arrangePrefs = (): ArrangePrefs => ({ ...DEFAULT_ARRANGE, ...prefs.value.arrange });
+const PLACES: ArrangePlace[] = ["corner", "here", "scraps"];
+const PLACE_LABEL: Record<ArrangePlace, string> = {
+  corner: msg("Compact, at the home corner"),
+  here: msg("Compact, where they are now"),
+  scraps: msg("Into scraps"),
+};
+const PLACE_HINT: Record<ArrangePlace, string> = {
+  corner: msg("Packs a compact block starting at the home corner. Undo puts everything back."),
+  here: msg("Packs a compact block centred where the selection is now. Undo puts everything back."),
+  scraps: msg("Fills the scraps (selected ones, else all) from their home-side corner, around parts already there. Undo puts everything back."),
+};
+
+/** Stored settings (older ones may still carry the removed area fields: ignored). */
+const arrangePrefs = (): ArrangePrefs => {
+  const s = (prefs.value.arrange ?? {}) as Partial<ArrangePrefs>;
+  const pick = <K extends keyof ArrangePrefs>(k: K): ArrangePrefs[K] => (s[k] === undefined ? DEFAULT_ARRANGE[k] : (s[k] as ArrangePrefs[K]));
+  return {
+    gap: pick("gap"), cols: pick("cols"), rows: pick("rows"), gapX: pick("gapX"), gapY: pick("gapY"), nestGap: pick("nestGap"), rotate: pick("rotate"),
+    place: PLACES.includes(s.place as ArrangePlace) ? (s.place as ArrangePlace) : "corner",
+  };
+};
 const setArrange = (patch: Partial<ArrangePrefs>) => (prefs.value = { ...prefs.value, arrange: { ...arrangePrefs(), ...patch } });
-
-/** The scrap area to pack into (internal bed mm), drawn on the canvas while it is in use and something is selected. */
-export const arrangeArea = computed(() => {
-  const a = arrangePrefs();
-  return a.useArea && selection.value.size ? userArea(profile.value, a.area) : null;
-});
 
 /** A compact length box: shows the chosen units, stores mm. */
 function Len(props: { label: string; mm: number; min?: number; onCommit: (mm: number) => void }) {
@@ -92,16 +106,21 @@ export function ArrangeSections() {
     selection.value = r.ids;
   };
   const arrange = () => {
-    const r = autoArrange(doc.value, ids, profile.value, { gap: a.nestGap, rotate: a.rotate, ...(a.useArea ? { area: userArea(profile.value, a.area) } : {}) });
+    const r = autoArrange(doc.value, ids, profile.value, { gap: a.nestGap, rotate: a.rotate, place: a.place });
+    if (r.noParts) return notify(t("Select the parts to arrange (not only scraps)."), "error");
+    if (r.noScraps) return notify(t("No scraps yet. Draw or select a rectangle the size of your scrap and click Mark as scrap."), "error");
     commit(r.doc);
     if (r.left)
       notify(
-        a.useArea
-          ? tp(["{n} object didn't fit in the area and stayed where it was.", "{n} objects didn't fit in the area and stayed where they were."], r.left)
+        a.place === "scraps"
+          ? tp(["{n} object didn't fit in the scraps and stayed where it was.", "{n} objects didn't fit in the scraps and stayed where they were."], r.left)
           : tp(["{n} object didn't fit on the bed and stayed where it was.", "{n} objects didn't fit on the bed and stayed where they were."], r.left),
         "warn",
       );
   };
+  const selected = doc.value.objects.filter((o) => ids.has(o.id));
+  const canMark = selected.some((o) => o.scrap || canBeScrap(o));
+  const allScrap = selected.length > 0 && selected.every((o) => o.scrap);
   return (
     <>
       <More id="linearPattern" summary={t("Linear pattern")}>
@@ -124,31 +143,25 @@ export function ArrangeSections() {
             <input type="checkbox" checked={a.rotate} onChange={(e) => setArrange({ rotate: e.currentTarget.checked })} /> {t("Rotate for best fit")}
           </label>
         </div>
-        <label class="ws-check" title={t("Pack into a rectangle, such as a scrap of material, instead of the whole bed")}>
-          <input type="checkbox" checked={a.useArea} onChange={(e) => setArrange({ useArea: e.currentTarget.checked })} /> {t("Only inside an area (scrap)")}
+        <label class="ws-num ws-num-sm">
+          <span>{t("Place:")}</span>
+          <select value={a.place} onChange={(e) => setArrange({ place: e.currentTarget.value as ArrangePlace })}>
+            {PLACES.map((p) => (
+              <option key={p} value={p}>{t(PLACE_LABEL[p])}</option>
+            ))}
+          </select>
         </label>
-        {a.useArea && (
-          <>
-            <div class="ws-row ws-arrange">
-              <Len label="X" mm={a.area.x} min={0} onCommit={(x) => setArrange({ area: { ...a.area, x } })} />
-              <Len label="Y" mm={a.area.y} min={0} onCommit={(y) => setArrange({ area: { ...a.area, y } })} />
-              <Len label={t("W")} mm={a.area.w} min={1} onCommit={(w) => setArrange({ area: { ...a.area, w } })} />
-              <Len label={t("H")} mm={a.area.h} min={1} onCommit={(h) => setArrange({ area: { ...a.area, h } })} />
-            </div>
-            <div class="ws-row">
-              <button type="button" class="ws-arrange-btn" disabled={!selBox.value} onClick={() => selBox.value && setArrange({ area: areaFromBox(profile.value, selBox.value) })} title={t("Set the area to the selection's box: draw or select a rectangle the size of the scrap, use it here, then select the parts")}>
-                {t("Area from selection")}
-              </button>
-            </div>
-            <p class="ws-hint">{t("X and Y are the area's corner nearest the home corner, measured from home. The area shows as an orange dashed box.")}</p>
-          </>
-        )}
         <div class="ws-row">
-          <button type="button" class="ws-arrange-btn" disabled={none} onClick={arrange} title={t("Pack the selection from the machine's home corner, keeping the gap between boxes and from the bed edge")}>
+          <button type="button" class="ws-arrange-btn" disabled={!canMark} onClick={actions.toggleScrap} title={t("A scrap is a closed outline for a piece of material on the bed. It is never cut or exported; parts can be arranged into it.")}>
+            <SquareDashed size={14} strokeWidth={1.75} aria-hidden="true" /> {allScrap ? t("Unmark scrap") : t("Mark as scrap")}
+          </button>
+        </div>
+        <div class="ws-row">
+          <button type="button" class="ws-arrange-btn" disabled={none} onClick={arrange} title={t("Place the selection as chosen, keeping the gap between boxes and from the edges")}>
             <LayoutDashboard size={14} strokeWidth={1.75} aria-hidden="true" /> {t("Arrange selection")}
           </button>
         </div>
-        <p class="ws-hint">{t("Packs by bounding boxes, starting at the home corner (of the area, when one is set). Undo puts everything back.")}</p>
+        <p class="ws-hint">{t(PLACE_HINT[a.place])}</p>
       </More>
     </>
   );

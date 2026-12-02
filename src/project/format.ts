@@ -70,6 +70,7 @@ function checkObject(o: unknown, depth = 0): SceneObject {
       throw new ProjectError(t("Invalid image in object \"{name}\"", { name: String(o.name) }));
     }
   }
+  if (o.scrap !== undefined && typeof o.scrap !== "boolean") delete o.scrap;
   if (o.children !== undefined) {
     if (!Array.isArray(o.children)) throw new ProjectError(t("Invalid group \"{name}\"", { name: String(o.name) }));
     o.children.forEach((c) => checkObject(c, depth + 1));

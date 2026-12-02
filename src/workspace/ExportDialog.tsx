@@ -45,6 +45,7 @@ export function exportPaths(d: Doc, objects: SceneObject[], includeHidden: boole
   const shown = (c: string) => includeHidden || layers.get(c)?.show !== false;
   const out: ExportPath[] = [];
   for (const o of objects) {
+    if (o.scrap) continue;
     for (const p of o.paths) {
       if (!shown(p.color) || p.points.length < 2) continue;
       const fill = p.fill && shown(p.fill) ? p.fill : undefined;
@@ -184,7 +185,7 @@ export function ExportDialog() {
   }, [isOpen]);
 
   const d = doc.value;
-  const objects = !isOpen ? [] : scope === "selection" ? d.objects.filter((o) => selection.value.has(o.id)) : d.objects;
+  const objects = !isOpen ? [] : (scope === "selection" ? d.objects.filter((o) => selection.value.has(o.id)) : d.objects).filter((o) => !o.scrap);
   const paths = isOpen ? exportPaths(d, objects, hidden) : [];
   const raster = isRaster(format);
   const withImages = raster && images;

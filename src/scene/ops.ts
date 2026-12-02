@@ -140,7 +140,8 @@ export function pasteObjects(doc: Doc, objects: readonly SceneObject[], dx = 5, 
 /** Combine selected objects while retaining their hierarchy and baked paths for rendering and jobs. */
 export function groupSelected(doc: Doc, ids: ReadonlySet<string>): { doc: Doc; ids: Set<string> } {
   // Pictures stay separate objects: a group is drawn from its baked paths, which a picture doesn't have.
-  const sel = doc.objects.filter((o) => ids.has(o.id) && !o.image);
+  // Scraps stay separate too: a group's baked paths would send them to the job.
+  const sel = doc.objects.filter((o) => ids.has(o.id) && !o.image && !o.scrap);
   if (sel.length < 2) return { doc, ids: new Set(ids) };
   ids = new Set(sel.map((o) => o.id));
   const paths = sel.flatMap((o) => bake(o));
@@ -156,7 +157,7 @@ export function ungroupSelected(doc: Doc, ids: ReadonlySet<string>): { doc: Doc;
   const out: SceneObject[] = [];
   const newIds = new Set<string>();
   for (const o of doc.objects) {
-    if (!ids.has(o.id) || (!o.children?.length && o.paths.length < 2)) {
+    if (!ids.has(o.id) || o.scrap || (!o.children?.length && o.paths.length < 2)) {
       out.push(o);
       if (ids.has(o.id)) newIds.add(o.id);
       continue;

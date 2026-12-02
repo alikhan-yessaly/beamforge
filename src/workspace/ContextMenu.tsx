@@ -4,7 +4,8 @@ import { t } from "../i18n";
 import { signal } from "@preact/signals";
 import { ModeCut, ModeFill, SketchSheet } from "../ui/customIcons";
 import { editSketch } from "./sketch/state";
-import { PencilLine, ClipboardPaste, Copy, CopyPlus, Group, Scissors, Trash2, Ungroup } from "lucide-preact";
+import { PencilLine, ClipboardPaste, Copy, CopyPlus, Group, Scissors, SquareDashed, Trash2, Ungroup } from "lucide-preact";
+import { canBeScrap } from "../job/layers";
 import { useEffect, useRef } from "preact/hooks";
 import { doc, selection } from "../scene/store";
 import { actions, clipboard } from "./actions";
@@ -42,6 +43,13 @@ export function ContextMenu() {
       shortcut: t("double-click"),
       enabled: selected.length === 1 && (!!selected[0]!.sketch || (!selected[0]!.children?.length && selected[0]!.paths.length > 0)),
       action: () => void editSketch(selected[0]!),
+    },
+    {
+      icon: SquareDashed,
+      label: selected.length > 0 && selected.every((o) => o.scrap) ? t("Unmark scrap") : t("Mark as scrap"),
+      shortcut: "",
+      enabled: selected.some((o) => o.scrap || canBeScrap(o)),
+      action: actions.toggleScrap,
     },
     { icon: PencilLine, label: t("Rename"), shortcut: "F2", enabled: selected.length === 1, action: actions.rename },
     { icon: Scissors, label: t("Cut"), shortcut: "⌘/Ctrl X", enabled: selected.length > 0, action: actions.cut },

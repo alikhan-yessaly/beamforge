@@ -1,8 +1,9 @@
 // Arranging objects on the bed (pure): distribute with a set gap, linear/grid copies, and automatic packing
 // (bounding boxes, optional rotation for the tightest box, a minimum gap). Every function returns a new Doc.
-import { type Box, type Vec, apply, mul, rotate, translate } from "../geom/geom";
-import { type Doc, type MachineProfile, type SceneObject, toUser } from "./model";
-import { imageFrame, objectBox, pasteObjects } from "./ops";
+import { type Box, type Vec, apply, mul, pointInPolygon, rotate, translate } from "../geom/geom";
+import type { Doc, MachineProfile, SceneObject } from "./model";
+import { canBeScrap } from "../job/layers";
+import { imageFrame, objectBox, pasteObjects, selectionBox } from "./ops";
 
 const width = (b: Box) => b.maxX - b.minX;
 const height = (b: Box) => b.maxY - b.minY;
@@ -118,7 +119,7 @@ export function bestFitAngle(o: SceneObject): number {
 }
 
 interface Item { o: SceneObject; w: number; h: number }
-interface Placed { o: SceneObject; x: number; y: number; turned: boolean }
+interface Placed { o: SceneObject; x: number; y: number; w: number; h: number; turned: boolean }
 
 /** Skyline bottom-left packing of w × h boxes into a W-wide strip of height H; each may turn 90° when allowed. */
 function skyline(items: Item[], W: number, H: number, turn: boolean): { placed: Placed[]; left: Item[] } {
@@ -149,7 +150,7 @@ function skyline(items: Item[], W: number, H: number, turn: boolean): { placed: 
       continue;
     }
     const x = sky[best.i]!.x;
-    placed.push({ o: it.o, x, y: best.y, turned: best.turned });
+    placed.push({ o: it.o, x, y: best.y, w: best.w, h: best.h, turned: best.turned });
     // Raise the skyline under the new box.
     const top = best.y + best.h, end = x + best.w;
     const next: typeof sky = [];
@@ -173,40 +174,224 @@ function skyline(items: Item[], W: number, H: number, turn: boolean): { placed: 
   return { placed, left };
 }
 
+/** Where auto arrange puts the parts: a compact block at the home corner, a compact block where they are, or into scraps. */
+export type ArrangePlace = "corner" | "here" | "scraps";
+
 export interface ArrangeOptions {
-  /** Minimum space between objects and from the bed edge, mm. */
+  /** Minimum space between objects and from the bed (or scrap) edge, mm. */
   gap: number;
   /** Turn each object to its tightest bounding box, and let the packer turn it a further 90°. */
   rotate: boolean;
-  /** Pack into this rectangle (internal bed mm, e.g. a scrap) instead of the whole bed. */
-  area?: Box;
+  /** Default "corner". */
+  place?: ArrangePlace;
 }
 
-/** A rectangle given in user coordinates (x, y of its corner nearest home, measured from home) as an internal box, clipped to the bed. */
-export function userArea(profile: MachineProfile, a: { x: number; y: number; w: number; h: number }): Box {
-  const p = toUser(profile, { x: a.x, y: a.y }), q = toUser(profile, { x: a.x + a.w, y: a.y + a.h });
-  return {
-    minX: Math.max(0, Math.min(p.x, q.x)),
-    minY: Math.max(0, Math.min(p.y, q.y)),
-    maxX: Math.min(profile.bedW, Math.max(p.x, q.x)),
-    maxY: Math.min(profile.bedH, Math.max(p.y, q.y)),
-  };
+export interface ArrangeResult {
+  doc: Doc;
+  /** Parts that didn't fit and stayed where they were. */
+  left: number;
+  /** In "scraps" mode: no scrap was available (none marked, or none selected and none in the document). */
+  noScraps?: boolean;
+  /** Nothing to place (only scraps selected). */
+  noParts?: boolean;
 }
 
-/** The inverse of userArea: an internal box as user x, y (nearest home), w, h. */
-export function areaFromBox(profile: MachineProfile, b: Box): { x: number; y: number; w: number; h: number } {
-  const p = toUser(profile, { x: b.minX, y: b.minY }), q = toUser(profile, { x: b.maxX, y: b.maxY });
-  return { x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(q.x - p.x), h: Math.abs(q.y - p.y) };
-}
+interface Layout { placed: Placed[]; left: Item[]; /** Extent of the placed boxes without the trailing gap. */ blockW: number; blockH: number }
 
 /**
- * Pack the selected objects onto the bed (or into `area`), starting at the home corner, at least `gap` mm apart
- * and from the edges (bounding boxes). Objects that don't fit stay where they were; `left` counts them.
+ * The most compact block: skyline-pack at a range of strip widths (never placing fewer than the full-width run)
+ * and keep the one with the smallest longer side, then the smallest area. Deterministic.
  */
-export function autoArrange(doc: Doc, ids: ReadonlySet<string>, profile: MachineProfile, opt: ArrangeOptions): { doc: Doc; left: number } {
+function compactLayout(items: Item[], W: number, H: number, turn: boolean, gap: number): Layout {
+  const run = (w: number): Layout => {
+    const r = skyline(items, w, H, turn);
+    let bw = 0, bh = 0;
+    for (const p of r.placed) {
+      bw = Math.max(bw, p.x + p.w);
+      bh = Math.max(bh, p.y + p.h);
+    }
+    return { ...r, blockW: Math.max(0, bw - gap), blockH: Math.max(0, bh - gap) };
+  };
+  const full = run(W);
+  if (!items.length || !full.placed.length) return full;
+  let best = full;
+  const score = (l: Layout) => [Math.max(l.blockW, l.blockH), l.blockW * l.blockH] as const;
+  const better = (a: Layout, b: Layout) => {
+    const [a1, a2] = score(a), [b1, b2] = score(b);
+    return a1 < b1 - 1e-9 || (Math.abs(a1 - b1) <= 1e-9 && a2 < b2 - 1e-9);
+  };
+  const widest = Math.max(...items.map((i) => (turn ? Math.min(i.w, i.h) : i.w)));
+  const lo = Math.min(W, Math.max(widest, Math.sqrt(items.reduce((s, i) => s + i.w * i.h, 0))));
+  const STEPS = 30;
+  for (let k = 0; k <= STEPS; k++) {
+    const r = run(lo + ((W - lo) * k) / STEPS);
+    if (r.placed.length >= full.placed.length && better(r, best)) best = r;
+  }
+  return best;
+}
+
+const turnedAbout = (o: SceneObject): SceneObject => {
+  const b = objectBox(o), c = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
+  return { ...o, mat: mul(translate(c.x, c.y), mul(rotate(Math.PI / 2), mul(translate(-c.x, -c.y), o.mat))) };
+};
+
+// ---------- Scraps ----------
+
+interface Rect { minX: number; minY: number; maxX: number; maxY: number }
+const EPS = 1e-6;
+
+/** The scrap's outline in bed mm: its largest closed path (holes are ignored). */
+function scrapOutline(o: SceneObject): Vec[] | null {
+  let best: Vec[] | null = null, bestArea = 0;
+  for (const p of o.paths) {
+    if (!p.closed || p.points.length < 3) continue;
+    const pts = p.points.map((v) => apply(o.mat, v));
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const u = pts[i]!, v = pts[(i + 1) % pts.length]!;
+      a += u.x * v.y - v.x * u.y;
+    }
+    a = Math.abs(a) / 2;
+    if (a > bestArea) [best, bestArea] = [pts, a];
+  }
+  return best;
+}
+
+const polyArea = (pts: Vec[]): number => {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const u = pts[i]!, v = pts[(i + 1) % pts.length]!;
+    a += u.x * v.y - v.x * u.y;
+  }
+  return Math.abs(a) / 2;
+};
+
+/** Whether the segment a–b passes through the inside of the rectangle (Liang–Barsky on the open box). */
+function segmentHitsRect(a: Vec, b: Vec, r: Rect): boolean {
+  let t0 = 0, t1 = 1;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  for (const [p, q] of [[-dx, a.x - r.minX], [dx, r.maxX - a.x], [-dy, a.y - r.minY], [dy, r.maxY - a.y]] as const) {
+    if (Math.abs(p) < 1e-12) {
+      if (q <= 0) return false;
+    } else {
+      const k = q / p;
+      if (p < 0) {
+        if (k > t1) return false;
+        t0 = Math.max(t0, k);
+      } else {
+        if (k < t0) return false;
+        t1 = Math.min(t1, k);
+      }
+    }
+  }
+  return t1 - t0 > 1e-9;
+}
+
+/** The rectangle lies inside the polygon: all corners inside and no outline edge cuts through it. */
+function rectInPolygon(r: Rect, poly: Vec[]): boolean {
+  const s = { minX: r.minX + EPS, minY: r.minY + EPS, maxX: r.maxX - EPS, maxY: r.maxY - EPS };
+  if (s.maxX <= s.minX || s.maxY <= s.minY) return false;
+  for (const c of [{ x: s.minX, y: s.minY }, { x: s.maxX, y: s.minY }, { x: s.maxX, y: s.maxY }, { x: s.minX, y: s.maxY }]) if (!pointInPolygon(c, poly)) return false;
+  for (let i = 0; i < poly.length; i++) if (segmentHitsRect(poly[i]!, poly[(i + 1) % poly.length]!, s)) return false;
+  return true;
+}
+
+const rectsOverlap = (a: Rect, b: Rect) => a.minX < b.maxX - EPS && b.minX < a.maxX - EPS && a.minY < b.maxY - EPS && b.minY < a.maxY - EPS;
+
+/**
+ * Place parts into scraps (everything in a frame where the home corner is the top-left, so "bottom-left fill" runs
+ * from the scrap's corner nearest home). `boxes` are the parts' sizes; returns for each part the scrap-frame top-left
+ * corner of its box and whether it was turned, or null when it fits nowhere.
+ */
+function fillScraps(
+  parts: { w: number; h: number }[],
+  scraps: Vec[][],
+  obstacles: Rect[],
+  gap: number,
+  turn: boolean,
+  bed: { w: number; h: number },
+): ({ x: number; y: number; turned: boolean } | null)[] {
+  const out: ({ x: number; y: number; turned: boolean } | null)[] = parts.map(() => null);
+  const order = parts.map((_, i) => i).sort((a, b) => parts[b]!.w * parts[b]!.h - parts[a]!.w * parts[a]!.h || Math.max(parts[b]!.w, parts[b]!.h) - Math.max(parts[a]!.w, parts[a]!.h));
+  const scrapOrder = scraps.map((_, i) => i).sort((a, b) => polyArea(scraps[b]!) - polyArea(scraps[a]!));
+  const placed: Rect[] = [];
+  for (const pi of order) {
+    const part = parts[pi]!;
+    const orients = turn && Math.abs(part.w - part.h) > EPS ? ([[part.w, part.h, false], [part.h, part.w, true]] as const) : ([[part.w, part.h, false]] as const);
+    for (const si of scrapOrder) {
+      const poly = scraps[si]!;
+      // Only what lies over this scrap matters: candidates and blockers outside its box are skipped.
+      const sb = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+      for (const v of poly) {
+        sb.minX = Math.min(sb.minX, v.x);
+        sb.minY = Math.min(sb.minY, v.y);
+        sb.maxX = Math.max(sb.maxX, v.x);
+        sb.maxY = Math.max(sb.maxY, v.y);
+      }
+      const near = [...placed, ...obstacles].filter((q) => rectsOverlap(q, sb));
+      const freeHere = (e: Rect) => !near.some((q) => rectsOverlap(e, q));
+      let best: { x: number; y: number; turned: boolean; w: number; h: number } | null = null;
+      for (const [w, h, turned] of orients) {
+        // Candidate corners: the scrap's own corners and edges, and the far sides of everything already there.
+        const xs = new Set<number>(), ys = new Set<number>();
+        const addX = (x: number) => xs.add(Math.round(x * 1e6) / 1e6);
+        const addY = (y: number) => ys.add(Math.round(y * 1e6) / 1e6);
+        for (const v of poly) {
+          addX(v.x + gap);
+          addX(v.x - w - gap);
+          addY(v.y + gap);
+          addY(v.y - h - gap);
+        }
+        for (const q of near) {
+          addX(q.maxX + gap);
+          addX(q.minX - w - gap);
+          addY(q.maxY + gap);
+          addY(q.minY - h - gap);
+        }
+        const cands: Vec[] = [];
+        for (const y of ys) {
+          // The part itself must stay on the bed, even where a scrap reaches past its edge.
+          if (y - gap < sb.minY - EPS || y + h + gap > sb.maxY + EPS || y < -EPS || y + h > bed.h + EPS) continue;
+          for (const x of xs) if (x - gap >= sb.minX - EPS && x + w + gap <= sb.maxX + EPS && x >= -EPS && x + w <= bed.w + EPS) cands.push({ x, y });
+        }
+        cands.sort((a, b) => a.y - b.y || a.x - b.x);
+        for (const c of cands) {
+          if (best && (c.y + h > best.y + best.h + EPS)) break;
+          const e = { minX: c.x - gap, minY: c.y - gap, maxX: c.x + w + gap, maxY: c.y + h + gap };
+          if (!freeHere(e) || !rectInPolygon(e, poly)) continue;
+          if (!best || c.y + h < best.y + best.h - EPS || (Math.abs(c.y + h - best.y - best.h) <= EPS && c.x < best.x)) best = { x: c.x, y: c.y, turned, w, h };
+          break;
+        }
+      }
+      if (best) {
+        out[pi] = { x: best.x, y: best.y, turned: best.turned };
+        placed.push({ minX: best.x, minY: best.y, maxX: best.x + best.w, maxY: best.y + best.h });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Scraps to pack into: the selected ones, else every scrap in the document. */
+export const targetScraps = (doc: Doc, ids: ReadonlySet<string>): SceneObject[] => {
+  const picked = doc.objects.filter((o) => o.scrap && ids.has(o.id));
+  return picked.length ? picked : doc.objects.filter((o) => o.scrap);
+};
+
+/**
+ * Arrange the selected objects (scraps in the selection are never moved):
+ * - "corner": a compact, near-square block starting at the machine's home corner;
+ * - "here": the same block centred where the selection is now (kept on the bed);
+ * - "scraps": into the scraps (objects flagged `scrap`), by bounding box, largest scrap and part first.
+ * At least `gap` mm between boxes and from the edges. Parts that don't fit stay where they were; `left` counts them.
+ */
+export function autoArrange(doc: Doc, ids: ReadonlySet<string>, profile: MachineProfile, opt: ArrangeOptions): ArrangeResult {
   const gap = Number.isFinite(opt.gap) ? Math.max(0, opt.gap) : 0;
-  const sel = doc.objects.filter((o) => ids.has(o.id));
-  if (!sel.length) return { doc, left: 0 };
+  const place = opt.place ?? "corner";
+  const sel = doc.objects.filter((o) => ids.has(o.id) && !o.scrap);
+  if (!sel.length) return { doc, left: 0, noParts: true };
+  const flipX = profile.origin.endsWith("right"), flipY = profile.origin.startsWith("bottom");
   // Optionally turn each object to its tightest box first (about its own centre).
   const turned = new Map<string, SceneObject>();
   for (const o of sel) {
@@ -217,10 +402,41 @@ export function autoArrange(doc: Doc, ids: ReadonlySet<string>, profile: Machine
         const b = objectBox(o), c = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
         r = { ...o, mat: mul(translate(c.x, c.y), mul(rotate((deg * Math.PI) / 180), mul(translate(-c.x, -c.y), o.mat))) };
       }
-      // Stand long parts upright or lay them flat consistently: the packer decides the final 90°.
     }
     turned.set(o.id, r);
   }
+  const out = new Map<string, SceneObject>();
+  const finish = (left: number, extra: Partial<ArrangeResult> = {}): ArrangeResult => ({ doc: { ...doc, objects: doc.objects.map((o) => out.get(o.id) ?? o) }, left, ...extra });
+
+  if (place === "scraps") {
+    const scraps = targetScraps(doc, ids).map(scrapOutline).filter((p): p is Vec[] => !!p);
+    if (!scraps.length) return { doc, left: 0, noScraps: true };
+    const mx = (x: number) => (flipX ? profile.bedW - x : x), my = (y: number) => (flipY ? profile.bedH - y : y);
+    const mp = (v: Vec): Vec => ({ x: mx(v.x), y: my(v.y) });
+    const mr = (b: Rect): Rect => ({ minX: Math.min(mx(b.minX), mx(b.maxX)), maxX: Math.max(mx(b.minX), mx(b.maxX)), minY: Math.min(my(b.minY), my(b.maxY)), maxY: Math.max(my(b.minY), my(b.maxY)) });
+    const obstacles = doc.objects.filter((o) => !o.scrap && !ids.has(o.id)).map((o) => objectBox(o)).filter((b) => Number.isFinite(b.minX)).map(mr);
+    const parts = sel.map((o) => {
+      const b = objectBox(turned.get(o.id)!);
+      return { w: width(b), h: height(b) };
+    });
+    const spots = fillScraps(parts, scraps.map((p) => p.map(mp)), obstacles, gap, opt.rotate, { w: profile.bedW, h: profile.bedH });
+    let left = 0;
+    sel.forEach((o, i) => {
+      const s = spots[i];
+      if (!s) {
+        left++;
+        return;
+      }
+      let r = turned.get(o.id)!;
+      if (s.turned) r = turnedAbout(r);
+      const b = objectBox(r);
+      const w = width(b), h = height(b);
+      const x = flipX ? profile.bedW - (s.x + w) : s.x, y = flipY ? profile.bedH - (s.y + h) : s.y;
+      out.set(o.id, moved(r, x - b.minX, y - b.minY));
+    });
+    return finish(left);
+  }
+
   // Each box grows by the gap; the usable bed shrinks by one gap at the far edges (the near edges keep the gap too).
   const items: Item[] = sel
     .map((o) => {
@@ -228,22 +444,46 @@ export function autoArrange(doc: Doc, ids: ReadonlySet<string>, profile: Machine
       return { o: turned.get(o.id)!, w: width(b) + gap, h: height(b) + gap };
     })
     .sort((a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h) || b.w * b.h - a.w * a.h);
-  const A = opt.area ?? { minX: 0, minY: 0, maxX: profile.bedW, maxY: profile.bedH };
-  const W = A.maxX - A.minX - gap, H = A.maxY - A.minY - gap;
-  const { placed, left } = W > 0 && H > 0 ? skyline(items, W, H, opt.rotate) : { placed: [], left: items };
-  const flipX = profile.origin.endsWith("right"), flipY = profile.origin.startsWith("bottom");
-  const out = new Map<string, SceneObject>();
-  for (const p of placed) {
-    let o = p.o;
-    if (p.turned) {
-      const b = objectBox(o), c = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
-      o = { ...o, mat: mul(translate(c.x, c.y), mul(rotate(Math.PI / 2), mul(translate(-c.x, -c.y), o.mat))) };
-    }
+  const W = profile.bedW - gap, H = profile.bedH - gap;
+  const lay = W > 0 && H > 0 ? compactLayout(items, W, H, opt.rotate, gap) : { placed: [], left: items, blockW: 0, blockH: 0 };
+  // Where the block sits (bed mm, its top-left corner): at the home corner, or centred on the old selection.
+  let left0 = gap, top0 = gap, mirror = true;
+  if (place === "here" && lay.placed.length) {
+    const sb = selectionBox(doc, new Set(sel.map((o) => o.id)))!;
+    left0 = Math.min(Math.max((sb.minX + sb.maxX) / 2 - lay.blockW / 2, gap), profile.bedW - gap - lay.blockW);
+    top0 = Math.min(Math.max((sb.minY + sb.maxY) / 2 - lay.blockH / 2, gap), profile.bedH - gap - lay.blockH);
+    mirror = false;
+  }
+  for (const p of lay.placed) {
+    const o = p.turned ? turnedAbout(p.o) : p.o;
     const b = objectBox(o);
-    // Packing space starts at the home corner: mirror the coordinates for right / bottom origins.
-    const x = flipX ? A.maxX - gap - p.x - width(b) : A.minX + gap + p.x;
-    const y = flipY ? A.maxY - gap - p.y - height(b) : A.minY + gap + p.y;
+    // At the corner the packing space starts at home: mirror the coordinates for right / bottom origins.
+    const x = mirror && flipX ? profile.bedW - gap - p.x - width(b) : left0 + p.x;
+    const y = mirror && flipY ? profile.bedH - gap - p.y - height(b) : top0 + p.y;
     out.set(o.id, moved(o, x - b.minX, y - b.minY));
   }
-  return { doc: { ...doc, objects: doc.objects.map((o) => out.get(o.id) ?? o) }, left: left.length };
+  return finish(lay.left.length);
+}
+
+/**
+ * Mark the selection as scrap, or unmark it when every selected scrap-capable object already is one. Only objects
+ * with a closed outline can be scraps. `marked` is the new state, or null when nothing in the selection can be one.
+ */
+export function toggleScrap(doc: Doc, ids: ReadonlySet<string>): { doc: Doc; marked: boolean | null } {
+  const sel = doc.objects.filter((o) => ids.has(o.id) && (o.scrap || canBeScrap(o)));
+  if (!sel.length) return { doc, marked: null };
+  const marked = !sel.every((o) => o.scrap);
+  const hit = new Set(sel.map((o) => o.id));
+  return {
+    doc: {
+      ...doc,
+      objects: doc.objects.map((o) => {
+        if (!hit.has(o.id)) return o;
+        if (marked) return { ...o, scrap: true };
+        const { scrap: _s, ...rest } = o;
+        return rest;
+      }),
+    },
+    marked,
+  };
 }

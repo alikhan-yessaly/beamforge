@@ -47,6 +47,7 @@ export function regionUnder(bed: Vec): { objectId: string; index: number } | nul
   const objs = doc.value.objects;
   for (let k = objs.length - 1; k >= 0; k--) {
     const o = objs[k]!;
+    if (o.scrap) continue;
     const i = regionAt(o.paths, apply(invert(o.mat), bed));
     if (i >= 0) return { objectId: o.id, index: i };
   }

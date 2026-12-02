@@ -3,13 +3,14 @@ import { translate } from "../geom/geom";
 import { appMode, enterPrepare } from "./mode";
 import { signal } from "@preact/signals";
 import type { SceneObject } from "../scene/model";
-import { importDxf } from "../scene/importDxf";
+import { importDxfParsed } from "../scene/importDxf";
+import { parseDxf } from "../dxf/parse";
 import { parseSvg } from "../import/svg";
 import { parseHpgl } from "../import/hpgl";
 import { looksLikePdf, openPdf } from "../import/pdf";
 import { cdrPreview } from "../import/cdr";
 import { decodeImage } from "../import/raster";
-import { type ImportOutcome, askRasterImport, askVectorImport } from "./ImportDialog";
+import { type ImportOutcome, askDxfImport, askRasterImport, askVectorImport } from "./ImportDialog";
 import { openExport } from "./ExportDialog";
 import { NEW_FILL_LAYER, updateLayer } from "../job/layers";
 import type { Doc } from "../scene/model";
@@ -38,6 +39,7 @@ import { PROJECT_EXT } from "../project/format";
 import type { VectorImport } from "../import/types";
 import { fitBed, fitBox, view } from "./view";
 import { assignMode, visibleDocument } from "../job/layers";
+import { toggleScrap } from "../scene/arrange";
 import type { LayerMode } from "../scene/model";
 import { fillTool, stopFillTool, toggleFillTool } from "./fillTool";
 
@@ -76,8 +78,15 @@ async function importOne(f: File): Promise<void> {
     return;
   }
   if (lower.endsWith(".dxf")) {
-    const { object, warnings } = importDxf(await f.text(), name, profile.value);
-    addImported(f.name, { objects: object ? [object] : [], fillLayers: [], warnings });
+    const parsed = parseDxf(await f.text());
+    if (!parsed.paths.length) {
+      // Nothing to preview: report it instead of opening an empty dialog.
+      const { warnings } = importDxfParsed(parsed, name, profile.value, { unitScale: parsed.unitScale, scale: 1, separate: false });
+      addImported(f.name, { objects: [], fillLayers: [], warnings });
+      return;
+    }
+    const out = await askDxfImport(name, parsed);
+    if (out) addImported(f.name, out);
     return;
   }
   if (lower.endsWith(".eps") || lower.endsWith(".ps")) throw new Error(t("EPS/PostScript can't be read in the browser: save the drawing as PDF or SVG and import that."));
@@ -202,6 +211,16 @@ export const actions = {
     const r = duplicateSelected(doc.value, sel());
     commit(r.doc);
     selection.value = r.ids;
+  },
+  /** Mark the selection as scrap (material on the bed, never output), or unmark it when all of it already is. */
+  toggleScrap: () => {
+    const r = toggleScrap(doc.value, sel());
+    if (r.marked === null) {
+      notify(t("Select a closed outline (such as a rectangle the size of your scrap) first."), "error");
+      return;
+    }
+    commit(r.doc);
+    notify(r.marked ? t("Marked as scrap: it is never cut, and parts can be arranged into it.") : t("Not a scrap any more."));
   },
   group: () => {
     const r = groupSelected(doc.value, sel());

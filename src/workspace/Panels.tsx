@@ -255,6 +255,7 @@ export function ObjectsPanel() {
               ))}
             </span>
             {o.name}
+            {o.scrap && <small>{t("scrap")}</small>}
             <small>{o.paths.length}</small>
             </button>
             )}

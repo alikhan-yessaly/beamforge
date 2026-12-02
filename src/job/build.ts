@@ -6,7 +6,7 @@ import { type Doc, type MachineProfile, toUser } from "../scene/model";
 import type { Box } from "../geom/geom";
 import { type JobOrder, type Toolpath, planToolpath } from "./plan";
 import { apply } from "../geom/geom";
-import { visibleDocument } from "./layers";
+import { visibleDocument, withoutScraps } from "./layers";
 
 export interface BuildOptions {
   /**
@@ -37,7 +37,7 @@ export function toMachineUm(p: MachineProfile, v: { x: number; y: number }): Poi
 export function designOrigin(doc: Doc, profile: MachineProfile): PointUm | null {
   let x = Infinity;
   let y = Infinity;
-  for (const obj of visibleDocument(doc).objects) {
+  for (const obj of visibleDocument(withoutScraps(doc)).objects) {
     for (const path of obj.paths) {
       if (path.points.length < 2) continue;
       for (const pt of path.points) {

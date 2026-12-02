@@ -99,7 +99,10 @@ The design in these screenshots is [`samples/demo.dxf`](samples/demo.dxf).
   settings and the machine always use millimetres.
 - Import DXF files, or drop them on the canvas. Supported entities: LINE, LWPOLYLINE (with arcs), POLYLINE, ARC,
   CIRCLE, ELLIPSE, SPLINE, INSERT/blocks and SOLID. Text, hatches and dimensions are skipped with a warning.
-  Units come from `$INSUNITS`; drawings without units are read as millimetres.
+  A preview dialog shows the drawing on the bed. Choose the drawing units (mm, cm, m, in, ft): when the file's
+  `$INSUNITS` would make it bigger than the bed, the dialog picks units that fit and says why. Set a scale or fit
+  it to the bed, and optionally separate it into parts (each outer outline with its holes; loose lines that meet
+  end to end count as one outline).
 - SVG/SVGZ, PDF, AI (saved with PDF compatibility) and PLT/HPGL open an import dialog. It lists each outline and
   fill colour in the file with the layer colour it maps to (the nearest palette colour); change, merge or skip
   any of them. Filled shapes can be engraved, cut along their outline, or ignored. You can also set the scale and,
@@ -151,8 +154,10 @@ The design in these screenshots is [`samples/demo.dxf`](samples/demo.dxf).
 - Arrange tools in the Properties panel:
   - Distribute objects with a set gap, or space them evenly.
   - Linear pattern: copies of the selection in columns and rows, with gaps between them.
-  - Auto arrange: pack the selection from the home corner with a minimum gap, optionally rotating parts for the
-    best fit and packing only inside an area, such as a scrap of material.
+  - Auto arrange with a minimum gap, optionally rotating parts for the best fit. Place them as a compact block at
+    the home corner, as a compact block where they are now, or into scraps: mark any closed outline as a scrap (a
+    piece of material on the bed; never cut or exported) and the parts fill the scraps around anything already on
+    them.
 
 ### Layers, fill and materials
 

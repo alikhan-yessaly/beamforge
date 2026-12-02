@@ -347,7 +347,7 @@ function saveRd(): void {
     const bytes = buildRdFile(doc.value, profile.value, { mode: pr.startFrom, innerFirst: pr.innerFirst, order: pr.jobOrder });
     const hidden = activeLayers(doc.value).filter((l) => l.output && l.show === false);
     if (hidden.length && !window.confirm(tp(["This file includes {n} layer that is hidden on the canvas but included in the job: it will be cut or engraved. Save it anyway?", "This file includes {n} layers that are hidden on the canvas but included in the job: they will be cut or engraved. Save it anyway?"], hidden.length))) return;
-    const name = (doc.value.objects[0]?.name ?? "job").replace(/\.dxf$/i, "");
+    const name = (doc.value.objects.find((o) => !o.scrap)?.name ?? "job").replace(/\.dxf$/i, "");
     const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/octet-stream" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `${name}.rd` });
     a.click();

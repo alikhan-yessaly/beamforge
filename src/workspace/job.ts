@@ -3,6 +3,7 @@ import { computed, effect, signal } from "@preact/signals";
 import { type Estimate, estimate } from "../job/estimate";
 import { type Toolpath, planToolpath } from "../job/plan";
 import { moveBounds } from "../job/build";
+import { withoutScraps } from "../job/layers";
 import { type Check, runChecks } from "../job/checks";
 import { type LayerDepth, depthReport } from "../job/depth";
 import type { Doc, MachineProfile } from "../scene/model";
@@ -10,12 +11,12 @@ import { doc, prefs, profile } from "../scene/store";
 import { relativeToolpath } from "./placement";
 
 /** The document as of the last pause in editing; live drags change `doc` many times per second. */
-const settledDoc = signal<Doc>(doc.value);
+const settledDoc = signal<Doc>(withoutScraps(doc.value));
 let timer: ReturnType<typeof setTimeout> | undefined;
 effect(() => {
   const d = doc.value;
   clearTimeout(timer);
-  timer = setTimeout(() => (settledDoc.value = d), 150);
+  timer = setTimeout(() => (settledDoc.value = withoutScraps(d)), 150);
 });
 
 /** Where the head starts and ends: the machine origin corner (internal bed coords). */

@@ -39,6 +39,11 @@ export interface SceneObject {
   image?: SceneImage;
   /** A tuning test card (src/tuning/cards.ts): its parameters, so the results view can redraw it. */
   card?: import("../tuning/cards").CardParams;
+  /**
+   * A piece of material lying on the bed (a closed outline). Never output: no job, estimate, checks, export or
+   * layer. It only marks where "Auto arrange -> Into scraps" may place parts.
+   */
+  scrap?: boolean;
 }
 
 export interface SceneImage {

@@ -43,8 +43,6 @@ export interface Overlay {
   fillHover?: { rings: Vec[][]; color: string } | null;
   /** Units for the ruler labels (default mm). */
   units?: Units;
-  /** Auto arrange: the scrap area parts are packed into (bed mm). */
-  area?: Box | null;
 }
 
 function traceRing(ctx: CanvasRenderingContext2D, m: Mat, ring: Vec[]): void {
@@ -166,6 +164,28 @@ export function draw(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: n
     const selected = ov.selection.has(obj.id);
     const ob = objectBox(obj);
     const outside = ob.minX < -1e-6 || ob.minY < -1e-6 || ob.maxX > p.bedW + 1e-6 || ob.maxY > p.bedH + 1e-6;
+    if (obj.scrap) {
+      // A piece of material on the bed (never output): orange dashed outline with a light tint, named subtly.
+      ctx.beginPath();
+      for (const path of obj.paths) {
+        if (path.points.length) traceRing(ctx, m, path.points);
+      }
+      ctx.globalAlpha = ov.preview ? 0.4 : 1;
+      ctx.fillStyle = "rgba(234, 88, 12, 0.07)";
+      ctx.fill("evenodd");
+      ctx.strokeStyle = "#ea580c";
+      ctx.lineWidth = selected || ov.hover === obj.id ? 2 : 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const sa = toScreen(v, { x: ob.minX, y: ob.minY });
+      ctx.fillStyle = "#c2410c";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textBaseline = "top";
+      ctx.fillText(obj.name, sa.x + 4, sa.y + 3);
+      ctx.globalAlpha = 1;
+      continue;
+    }
     if (obj.image) {
       const im = imageFor(obj.image.src);
       if (im) {
@@ -339,18 +359,6 @@ export function draw(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: n
     ctx.stroke();
   }
 
-  if (ov.area) {
-    const a = toScreen(v, { x: ov.area.minX, y: ov.area.minY });
-    const c = toScreen(v, { x: ov.area.maxX, y: ov.area.maxY });
-    ctx.fillStyle = "rgba(234, 88, 12, 0.06)";
-    ctx.strokeStyle = "#ea580c";
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 4]);
-    ctx.fillRect(a.x, a.y, c.x - a.x, c.y - a.y);
-    ctx.strokeRect(a.x, a.y, c.x - a.x, c.y - a.y);
-    ctx.setLineDash([]);
-    ctx.lineWidth = 1;
-  }
   if (ov.marquee) {
     const a = toScreen(v, { x: ov.marquee.minX, y: ov.marquee.minY });
     const c = toScreen(v, { x: ov.marquee.maxX, y: ov.marquee.maxY });

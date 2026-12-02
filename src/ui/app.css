@@ -715,3 +715,5 @@ body > #workspace { height: 100%; border: 0; }
 .ws .ws-sketch-opts input.ws-sketch-spacing, .ws .ws-sketch-opts .ws-sketch-spacing input { width: 4.2rem; }
 .ws .ws-sketch-opts .ws-sep { height: 1.2rem; align-self: center; }
 .ws .ws-sketch-apply { margin-left: .4rem; }
+.ws-import-opts .ws-check small { color: var(--muted); }
+.ws .ws-num-sm select { min-width: 12rem; }

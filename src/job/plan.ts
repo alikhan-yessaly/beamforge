@@ -19,7 +19,7 @@ import { kerfRings } from "./kerf";
 import { estimate } from "./estimate";
 import { DEFAULT_FILL, type FillSettings, MAX_FILL_PATHS, fillIslands, fillPaths, tooDenseMessage } from "./fill";
 import { regionRings } from "./regions";
-import { activeLayers } from "./layers";
+import { activeLayers, withoutScraps } from "./layers";
 import { INNER_FIRST_LIMIT, type OrderTuning, orderItems, travelTime } from "./order";
 
 export interface Segment {
@@ -116,6 +116,7 @@ interface RowMotion {
 }
 
 export function planToolpath(doc: Doc, opts: PlanOptions): Toolpath {
+  doc = withoutScraps(doc);
   const out: Toolpath = { layers: [], segments: [], start: opts.start, order: "layer", errors: [], warnings: [], sweeps: [] };
   const work: Work[] = [];
 
